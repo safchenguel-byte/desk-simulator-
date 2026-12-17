@@ -19,6 +19,25 @@ COLOURS = {"delta": "#7f7f7f", "gamma": "#d62728", "theta": "#2ca02c", "vega": "
            "carry": "#8c564b", "costs": "#e377c2", "residual": "#bcbd22"}
 
 
+@st.cache_data(show_spinner="Simulating markets...")
+def run(setup_kwargs: dict, n_paths: int, seed: int):
+    setup = BookSetup(**setup_kwargs)
+    one = simulate(setup, n_paths=1, seed=seed)
+    return one, path_table(one), summary(simulate(setup, n_paths=n_paths, seed=seed + 1))
+
+
+@st.cache_data(show_spinner="Comparing hedging frequencies...")
+def run_frequencies(setup_kwargs: dict, n_paths: int, seed: int) -> pd.DataFrame:
+    rows = []
+    for every in [1, 2, 5, 10, 21]:
+        if every > setup_kwargs["maturity_days"]:
+            continue
+        m = summary(simulate(BookSetup(**{**setup_kwargs, "hedge_every": every}), n_paths=n_paths, seed=seed + 1))
+        rows.append({"rebalance every (days)": every, "average P&L": m["total_pnl"].mean(),
+                     "std deviation": m["total_pnl"].std(), "average costs": m["costs"].mean()})
+    return pd.DataFrame(rows)
+
+
 def eur(x: float) -> str:
     x = round(float(x))
     return f"-€{abs(x):,.0f}" if x < 0 else f"€{x:,.0f}"
@@ -45,16 +64,15 @@ hedge_every = st.sidebar.select_slider("Rebalance every", options=[1, 2, 5, 10, 
                                        format_func=lambda d: f"{d} day" + ("s" if d > 1 else ""))
 cost_bps = st.sidebar.slider("Transaction cost (bp of notional traded)", 0.0, 10.0, 1.0, 0.5)
 seed = st.sidebar.number_input("Random seed (scenario)", 0, 10_000, 7)
-n_paths = st.sidebar.select_slider("Monte Carlo paths", options=[200, 500, 1000, 2000], value=1000)
+n_paths = st.sidebar.select_slider("Monte Carlo paths", options=[200, 500, 1000, 2000], value=500)
 
 q = -float(n_options) if side.startswith("Short") else float(n_options)
 setup = BookSetup(spot=spot, strike_pct=strike_pct, maturity_days=maturity, kind=kind, quantity=q,
                   implied_vol=implied, realised_vol=realised, rate=rate, vol_of_vol=vol_of_vol,
                   hedge_every=hedge_every, cost_bps=cost_bps)
+setup_kwargs = dict(setup.__dict__)
 
-one = simulate(setup, n_paths=1, seed=int(seed))
-book = path_table(one)
-mc = summary(simulate(setup, n_paths=int(n_paths), seed=int(seed) + 1))
+one, book, mc = run(setup_kwargs, int(n_paths), int(seed))
 
 T0 = maturity / 252
 p0 = float(price(spot, setup.strike, T0, rate, implied, kind))
@@ -161,24 +179,17 @@ with tab_mc:
 with tab_hedge:
     st.markdown("Hedging more often removes more risk but costs more. This compares rebalancing "
                 "frequencies on the same simulated markets.")
-    rows = []
-    for every in [1, 2, 5, 10, 21]:
-        if every > maturity:
-            continue
-        s = BookSetup(**{**setup.__dict__, "hedge_every": every})
-        m = summary(simulate(s, n_paths=int(n_paths), seed=int(seed) + 1))
-        rows.append({"rebalance every (days)": every, "average P&L": m["total_pnl"].mean(),
-                     "std deviation": m["total_pnl"].std(), "average costs": m["costs"].mean()})
-    freq = pd.DataFrame(rows)
-    left, right = st.columns(2)
-    fig = px.bar(freq, x="rebalance every (days)", y="std deviation", title="Risk left after hedging (std, €)")
-    fig.update_layout(height=360, xaxis_type="category")
-    left.plotly_chart(fig, width="stretch")
-    fig = px.bar(freq, x="rebalance every (days)", y="average costs", title="Average transaction costs (€)")
-    fig.update_layout(height=360, xaxis_type="category")
-    right.plotly_chart(fig, width="stretch")
-    st.dataframe(freq.style.format({"average P&L": "{:,.0f}", "std deviation": "{:,.0f}",
-                                    "average costs": "{:,.0f}"}), width="stretch", hide_index=True)
+    if st.toggle("Run the comparison", value=False):
+        freq = run_frequencies(setup_kwargs, int(n_paths), int(seed))
+        left, right = st.columns(2)
+        fig = px.bar(freq, x="rebalance every (days)", y="std deviation", title="Risk left after hedging (std, €)")
+        fig.update_layout(height=360, xaxis_type="category")
+        left.plotly_chart(fig, width="stretch")
+        fig = px.bar(freq, x="rebalance every (days)", y="average costs", title="Average transaction costs (€)")
+        fig.update_layout(height=360, xaxis_type="category")
+        right.plotly_chart(fig, width="stretch")
+        st.dataframe(freq.style.format({"average P&L": "{:,.0f}", "std deviation": "{:,.0f}",
+                                        "average costs": "{:,.0f}"}), width="stretch", hide_index=True)
 
 # ---------------------------------------------------------------- method
 with tab_how:
